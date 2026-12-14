@@ -1,3 +1,9 @@
+"""Check SHAP attributions and render the class-level summary.
+
+Run train_model.py first to create trained6.weights.h5 and test6.npz in the
+current directory, then run this script from that directory.
+"""
+
 import matplotlib
 matplotlib.use("Agg")
 import numpy as np
