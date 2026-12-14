@@ -1,13 +1,6 @@
-"""Sonuç şekilleri. Kullanım (bu klasörden):  python sekil.py [--sonuc sonuclar] [--arch notebook]
+"""Plot the window-check results and export the plotted values as CSV.
 
-Girdi : sonuclar/tum_kosular.csv ve sonuclar/tablo3_eslesmis_farklar.csv (raporla.py üretir).
-Çıktı : PNG (300 dpi) ve vektör PDF, ayrıca her şeklin değerlerini içeren CSV (şeklin tablo karşılığı).
-  sekil1_makale_bolmesi   Makale bölmesi, her tohum bir nokta: macro-F1, RNF'siz macro-F1, NF yanlış alarmı
-  sekil2_adasyn_farklari  RUS+ADASYN eksi diğer koşul, eşleşmiş fark ve %95 bootstrap aralığı
-  sekil3_sinif_f1         Sınıf bazında F1, her tohum bir nokta
-Şekil metinleri İngilizcedir (makale eki olarak kullanılabilsin diye).
-Renk koşulu izler (sabit yuva). Renk tek başına taşıyıcı değildir: satır etiketi ve işaret biçimi de vardır.
-"""
+    python plot_results.py --results results --arch notebook"""
 import argparse
 import sys
 from pathlib import Path
@@ -25,13 +18,13 @@ from matplotlib.ticker import MaxNLocator
 
 PAPER = "RUS+ADASYN"
 ROWS = ["RUS+ADASYN", "RUS+ADASYN_shuffled", "RUS+SMOTE", "RUS+BorderlineSMOTE", "RUS+ROS", "RUS_eqloss", "Original_eqloss"]
-# Makale kaybıyla çalışan RUS ve Original koşulları şekillerde yoktur (aşırı sınıf ağırlığı nedeniyle çok kötüdür). Tablolardadır.
+# The summary tables also include the RUS and Original conditions with notebook loss.
 LABELS = {
     "RUS+ADASYN": "RUS + ADASYN (paper)", "RUS+ADASYN_shuffled": "RUS + ADASYN, rows shuffled (control)", "RUS+SMOTE": "RUS + SMOTE", "RUS+BorderlineSMOTE": "RUS + Borderline-SMOTE",
     "RUS+ROS": "RUS + random oversampling", "RUS": "RUS only, paper loss", "RUS_eqloss": "RUS only, equal weights",
     "Original": "No resampling, paper loss", "Original_eqloss": "No resampling, equal weights",
 }
-# Sabit yuva: koşul -> renk. Palet doğrulandı (validate_palette: tüm kapılar geçti, düşük karşıtlık için doğrudan etiket var).
+# Assign a fixed color to each condition and label the series directly.
 COLORS = {
     "RUS+ADASYN": "#257de0", "RUS+SMOTE": "#f47230", "RUS+BorderlineSMOTE": "#00b894", "RUS+ROS": "#f2a600",
     "RUS_eqloss": "#ee7fac", "Original_eqloss": "#008a17", "RUS+ADASYN_shuffled": "#6a4ce2",
@@ -68,7 +61,7 @@ def style_axis(ax, rows, show_labels):
 
 
 def strip_panel(ax, frame, metric, rows, show_labels):
-    """Her tohum küçük bir nokta, ortalama büyük işaret. Satır başına tek koşul."""
+    """Plot individual seeds as small points and the mean as a larger marker."""
     lows, highs = [], []
     for position, method in enumerate(rows):
         values = frame[frame.method == method].sort_values("run_seed")[metric].to_numpy(dtype=float)
@@ -157,7 +150,7 @@ def figure_classes(frame):
 
 
 def twin_tables(frame, paired, folder):
-    """Şekillerin değerleri: renge güvenmeden okunabilsin diye CSV olarak da verilir."""
+    """Export the plotted values for readers who need the numbers directly."""
     metrics = ["macro_f1", "macro_f1_no_rnf", "nf_false_alarms"] + [f"f1_{c}" for c in ("TWF", "HDF", "PWF", "OSF", "RNF")]
     rows = []
     for method in ROWS:
@@ -166,9 +159,9 @@ def twin_tables(frame, paired, folder):
             values = part[metric].to_numpy(dtype=float)
             rows.append({"method": method, "metric": metric, "n_seeds": len(values), "mean": values.mean(),
                          "sd": values.std(ddof=1), "min": values.min(), "max": values.max()})
-    pd.DataFrame(rows).to_csv(folder / "sekil1_ve_sekil3_veri.csv", index=False, float_format="%.6g")
+    pd.DataFrame(rows).to_csv(folder / "figures_1_and_3_data.csv", index=False, float_format="%.6g")
     shown = paired[paired.comparison.str.replace(f"{PAPER} minus ", "", regex=False).isin(COMPARATORS)]
-    shown.to_csv(folder / "sekil2_veri.csv", index=False, float_format="%.6g")
+    shown.to_csv(folder / "figure_2_data.csv", index=False, float_format="%.6g")
 
 
 def save(fig, folder, name):
@@ -179,18 +172,18 @@ def save(fig, folder, name):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--sonuc", default="sonuclar")
+    parser.add_argument("--results", default="results")
     args = parser.parse_args()
-    folder = Path(args.sonuc)
-    frame = pd.read_csv(folder / "tum_kosular.csv")
+    folder = Path(args.results)
+    frame = pd.read_csv(folder / "all_runs.csv")
     frame = frame[frame.split_seed == 0]
-    paired = pd.read_csv(folder / "tablo3_eslesmis_farklar.csv")
+    paired = pd.read_csv(folder / "table_3_paired_differences.csv")
     set_style()
-    save(figure_main(frame), folder, "sekil1_makale_bolmesi")
-    save(figure_differences(paired), folder, "sekil2_adasyn_farklari")
-    save(figure_classes(frame), folder, "sekil3_sinif_f1")
+    save(figure_main(frame), folder, "figure_1_primary_split")
+    save(figure_differences(paired), folder, "figure_2_adasyn_differences")
+    save(figure_classes(frame), folder, "figure_3_class_f1")
     twin_tables(frame, paired, folder)
-    print("Şekiller yazıldı:", folder)
+    print("Figures written:", folder)
 
 
 if __name__ == "__main__":

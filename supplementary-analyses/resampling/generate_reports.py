@@ -1,9 +1,6 @@
-"""Koşu kayıtlarından tabloları, Excel dosyasını ve şekilleri üretir.
+"""Generate summary tables, a workbook, and figures from experiment records.
 
-Kullanım: python raporla.py --out sonuclar
-Girdi: sonuclar/kosular/*.jsonl, sonuclar/en_iyi/*.json, sonuclar/izgara/*.csv, sonuclar/tahmin_sureleri_1is.csv
-Çıktı: sonuclar/tablolar/*.csv, sonuclar/sonuclar_ozet.xlsx, sonuclar/sekiller/*.png ve *.svg, sonuclar/tablo5_taslak.md
-"""
+    python generate_reports.py --out results"""
 import argparse
 import glob
 import json
@@ -16,7 +13,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from nb35_hat import CLASS_NAMES, DISPLAY_NAMES, METHODS
+from data_pipeline import CLASS_NAMES, DISPLAY_NAMES, METHODS
 
 PAPER = "RUS+ADASYN"
 OVERSAMPLERS = ["RUS+ADASYN", "RUS+SMOTE", "RUS+BorderlineSMOTE", "RUS+ROS", "RUS+SMOTETomek", "RUS+SMOTEENN"]
@@ -27,7 +24,7 @@ STYLE = {"font.family": "DejaVu Sans", "font.weight": "normal", "axes.labelweigh
 
 def load_runs(out):
     rows = []
-    for path in sorted(glob.glob(os.path.join(out, "kosular", "*.jsonl"))):
+    for path in sorted(glob.glob(os.path.join(out, "runs", "*.jsonl"))):
         with open(path) as fh:
             rows += [json.loads(line) for line in fh]
     return pd.DataFrame(rows)
@@ -35,7 +32,7 @@ def load_runs(out):
 
 def load_best(out):
     best = {}
-    for path in glob.glob(os.path.join(out, "en_iyi", "*.json")):
+    for path in glob.glob(os.path.join(out, "best_parameters", "*.json")):
         with open(path) as fh:
             record = json.load(fh)
         best[record["method"]] = record
@@ -55,7 +52,7 @@ def main_split_runs(runs):
 
 
 def table_main(runs, best):
-    """Ana bölme, 10 tohum: ortalama ve standart sapma."""
+    """Summarize the mean and standard deviation across ten seeds on the primary split."""
     seeds = main_split_runs(runs)
     rows = []
     for method in ordered_methods(seeds):
@@ -84,7 +81,7 @@ def bootstrap_ci(values, n_boot=10000, seed=2026):
 
 
 def table_paired(runs):
-    """Aynı tohumla eşleşmiş farklar: ADASYN eksi diğer yöntem."""
+    """Calculate paired differences between ADASYN and each alternative using matching seeds."""
     seeds = main_split_runs(runs)
     paper = seeds[seeds["method"] == PAPER].set_index("run_seed")
     rows = []
@@ -106,7 +103,7 @@ def table_paired(runs):
 
 
 def table_splits(runs, metric):
-    """Beş bölme (her birinde tohum 0): bölme 0 değeri ana bölmenin tohum 0 koşusudur."""
+    """Summarize seed 0 across five splits, including seed 0 from the primary split."""
     base = runs[((runs["stage"] == "seed") & (runs["split_seed"] == 0) & (runs["run_seed"] == 0)) |
                 (runs["stage"] == "split")]
     pivot = base.pivot_table(index="method", columns="split_seed", values=metric, aggfunc="first")
@@ -118,7 +115,7 @@ def table_splits(runs, metric):
 
 
 def split_ranks(split_table):
-    """Her bölmede macro-F1 sırası ve ADASYN'ın kaç bölmede en yüksek olduğu."""
+    """Rank methods by macro-F1 on each split and count ADASYN's first-place ranks."""
     cols = [c for c in split_table.columns if c.startswith("split")]
     t = split_table.set_index("method")[cols]
     summary = {"splits": len(cols),
@@ -132,7 +129,7 @@ def split_ranks(split_table):
 
 
 def table_seed0_classes(runs):
-    """Ana bölme, tohum 0: sınıf başına precision, recall, F1 (Tablo 3 biçimi)."""
+    """Report class precision, recall, and F1 for seed 0 on the primary split."""
     d = runs[(runs["stage"] == "seed") & (runs["split_seed"] == 0) & (runs["run_seed"] == 0)]
     rows = []
     for method in ordered_methods(d):
@@ -147,7 +144,7 @@ def table_seed0_classes(runs):
 
 
 def table_times(runs, best, out):
-    """Eğitim süreleri (koşu kayıtları) ve tahmin süreleri (zamanla.py)."""
+    """Combine training times and inference benchmarks."""
     seeds = main_split_runs(runs)
     rows = []
     for method in ordered_methods(seeds):
@@ -158,7 +155,7 @@ def table_times(runs, best, out):
                      "best_config_train_s_sd": d["train_seconds"].std(ddof=1),
                      "epochs_mean": d["epochs_run"].mean(), "train_windows": d["train_windows"].mean()})
     table = pd.DataFrame(rows)
-    path = os.path.join(out, "tahmin_sureleri_1is.csv")
+    path = os.path.join(out, "inference_timing_1_threads.csv")
     if os.path.exists(path):
         table = table.merge(pd.read_csv(path), on="method", how="left")
     return table
@@ -166,7 +163,7 @@ def table_times(runs, best, out):
 
 def table_grid(out):
     frames = []
-    for path in sorted(glob.glob(os.path.join(out, "izgara", "*.csv"))):
+    for path in sorted(glob.glob(os.path.join(out, "grid", "*.csv"))):
         frame = pd.read_csv(path)
         frame.insert(0, "method", os.path.basename(path)[:-4])
         frames.append(frame)
@@ -174,7 +171,7 @@ def table_grid(out):
 
 
 def paper_table_md(main, times):
-    """Makaleye taşınabilecek Tablo 5 taslağı (Markdown)."""
+    """Write a Markdown summary of the resampling comparison."""
     t = main.merge(times[["method"] + [c for c in ["per_window_ms", "single_window_ms"] if c in times]],
                    on="method", how="left")
     lines = ["| Method | Selected units / dropout / lr / batch | Macro-F1, mean (SD) | MCC, mean (SD) | "
@@ -190,7 +187,7 @@ def paper_table_md(main, times):
 
 
 def figure_metrics(runs, out):
-    """(a) macro-F1, (b) MCC: 10 tohumun ortalaması ve standart sapması, tek tek tohumlar küçük noktalar."""
+    """Plot the mean and standard deviation across ten seeds and show each seed as a point."""
     seeds = main_split_runs(runs)
     methods = ordered_methods(seeds)[::-1]
     with plt.rc_context(STYLE):
@@ -210,11 +207,11 @@ def figure_metrics(runs, out):
         axes[0].set_yticks(range(len(methods)))
         axes[0].set_yticklabels([DISPLAY_NAMES[m] for m in methods], fontsize=17)
         fig.tight_layout()
-        save_figure(fig, out, "sekil1_macro_f1_mcc")
+        save_figure(fig, out, "figure_1_macro_f1_mcc")
 
 
 def figure_class_f1(main, out):
-    """Sınıf F1 ortalamaları (ana bölme, 10 tohum) ısı haritası."""
+    """Plot mean class-level F1 across ten seeds on the primary split."""
     data = main.set_index("display_name")[[f"f1_{c}_mean" for c in CLASS_NAMES]]
     with plt.rc_context(STYLE):
         fig, ax = plt.subplots(figsize=(12, 9))
@@ -233,11 +230,11 @@ def figure_class_f1(main, out):
         colorbar.ax.tick_params(labelsize=15)
         colorbar.set_label("Mean F1-score (10 seeds)", fontsize=18)
         fig.tight_layout()
-        save_figure(fig, out, "sekil2_sinif_f1")
+        save_figure(fig, out, "figure_2_class_f1")
 
 
 def method_color(method):
-    """Makalenin yöntemi turuncu, Tablo 2 ayarlı sürümü sarı, diğerleri mavi."""
+    """Use orange for the primary ADASYN method, yellow for fixed settings, and blue otherwise."""
     return {"RUS+ADASYN": "#D55E00", "RUS+ADASYN_table2": "#E69F00"}.get(method, "#0072B2")
 
 
@@ -245,11 +242,7 @@ FIGURE3_EXCLUDED = ["RUS_paperloss", "None_paperloss"]
 
 
 def figure_tradeoff(main, out):
-    """Ortalama macro-F1 ile ortalama NF yanlış alarm sayısı. Noktalar numaralı, adlar sağdaki listede.
-
-    Ağırlıklı kayıplı, sentetik verisiz iki taban çizgisi (macro-F1 yaklaşık 0,5, yaklaşık 600 yanlış alarm)
-    okunabilirlik için şekle alınmaz. Değerleri Tablo A'dadır.
-    """
+    """Plot mean macro-F1 against mean NF false alarms and identify methods by numbered markers."""
     from adjustText import adjust_text
 
     shown = main[~main["method"].isin(FIGURE3_EXCLUDED)]
@@ -273,11 +266,11 @@ def figure_tradeoff(main, out):
         ax.text(1.02, 1.0, "\n".join(legend_lines), transform=ax.transAxes, fontsize=13, va="top", ha="left",
                 linespacing=1.6)
         fig.tight_layout()
-        save_figure(fig, out, "sekil3_macro_f1_yanlis_alarm")
+        save_figure(fig, out, "figure_3_macro_f1_false_alarms")
 
 
 def save_figure(fig, out, name):
-    folder = os.path.join(out, "sekiller")
+    folder = os.path.join(out, "figures")
     os.makedirs(folder, exist_ok=True)
     fig.savefig(os.path.join(folder, f"{name}.png"), dpi=300, bbox_inches="tight", facecolor="white")
     fig.savefig(os.path.join(folder, f"{name}.svg"), format="svg", bbox_inches="tight", facecolor="white")
@@ -286,10 +279,10 @@ def save_figure(fig, out, name):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--out", default="sonuclar")
+    parser.add_argument("--out", default="results")
     args = parser.parse_args()
     runs, best = load_runs(args.out), load_best(args.out)
-    tables_dir = os.path.join(args.out, "tablolar")
+    tables_dir = os.path.join(args.out, "tables")
     os.makedirs(tables_dir, exist_ok=True)
     main_table = table_main(runs, best)
     paired = table_paired(runs)
@@ -298,17 +291,17 @@ def main():
     seed0 = table_seed0_classes(runs)
     times = table_times(runs, best, args.out)
     grid = table_grid(args.out)
-    tables = {"A_ana_bolme_10_tohum": main_table, "B_eslesmis_farklar": paired, "C_bolmeler_macro_f1": splits_f1,
-              "C_bolmeler_mcc": splits_mcc, "C_bolme_siralari": ranks, "D_tohum0_sinif": seed0,
-              "E_sureler": times, "F_izgara_tumu": grid, "G_tum_kosular": runs.drop(columns=["confusion_matrix"])}
+    tables = {"A_primary_split_ten_seeds": main_table, "B_paired_differences": paired, "C_split_macro_f1": splits_f1,
+              "C_split_mcc": splits_mcc, "C_split_ranks": ranks, "D_seed_0_class_metrics": seed0,
+              "E_timing": times, "F_all_grid_runs": grid, "G_all_runs": runs.drop(columns=["confusion_matrix"])}
     for name, table in tables.items():
         table.to_csv(os.path.join(tables_dir, f"{name}.csv"), index=False)
-    with pd.ExcelWriter(os.path.join(args.out, "sonuclar_ozet.xlsx")) as writer:
+    with pd.ExcelWriter(os.path.join(args.out, "results_summary.xlsx")) as writer:
         for name, table in tables.items():
             table.to_excel(writer, sheet_name=name[:31], index=False)
-    with open(os.path.join(tables_dir, "bolme_ozeti.json"), "w") as fh:
+    with open(os.path.join(tables_dir, "split_summary.json"), "w") as fh:
         json.dump(rank_summary, fh, indent=1)
-    with open(os.path.join(args.out, "tablo5_taslak.md"), "w") as fh:
+    with open(os.path.join(args.out, "resampling_summary.md"), "w") as fh:
         fh.write(paper_table_md(main_table, times))
     figure_metrics(runs, args.out)
     figure_class_f1(main_table, args.out)

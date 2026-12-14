@@ -1,16 +1,8 @@
-"""Karşılaştırma sürücüsü: makalenin hattında yalnız örnekleyici değişir.
+"""Run the resampling comparison on the notebook pipeline.
 
-Örnekler (bu klasörden):
-  python calistir.py --csv ai4i2020.csv --split-seeds 0 --run-seeds 0 1 2 3 4 5 6 7 8 9
-  python calistir.py --csv ai4i2020.csv --split-seeds 1 2 3 4 --run-seeds 0
-  python calistir.py --csv ai4i2020.csv --arch two_layer --split-seeds 0 --run-seeds 0 1 2
+    python run_experiments.py --csv ai4i2020.csv --split-seeds 0 --run-seeds 0 1 2 3 4 5 6 7 8 9
 
-İki işlemle paralel çalıştırmak için aynı komuta --shard 0/2 ve --shard 1/2 ekleyin.
-Her koşul sonuclar/kosular/ altına bir .json ve bir .npz yazar. Var olan koşullar atlanır, bu yüzden yarım kalan iş devam eder.
-
-split-seed : %80/%20 bölmenin tohumu. Makale değeri 0'dır.
-run-seed   : bölmeden sonraki her şeyin tohumu (NF azaltma, örnekleyici, doğrulama bölmesi, model). Makale değeri 0'dır.
-"""
+Use --grid to rerun the full hyperparameter search and --shard to split the workload."""
 import argparse
 import hashlib
 import json
@@ -24,35 +16,35 @@ sys.dont_write_bytecode = True
 
 import numpy as np
 
-import degerlendirme as dg
-import model_keras as mk
-import veri_hatti as vh
+import metrics as dg
+import transformer_model as mk
+import data_pipeline as vh
 
 
 def job_name(arch, method, split_seed, run_seed):
-    """Koşul dosya adı. Örnek: notebook__RUS_ADASYN__s0__r0"""
+    """Build a run identifier from the architecture, method, split, and seed."""
     return f"{arch}__{method.replace('+', '_')}__s{split_seed}__r{run_seed}"
 
 
 def environment_record(csv_path, threads):
-    """Sürümler ve veri özeti. Tekrarlanabilirlik için ortam.json dosyasına yazılır."""
+    """Save package versions and dataset metadata for reproducibility."""
     def version(name):
         try:
             return metadata.version(name)
         except metadata.PackageNotFoundError:
-            return "yok"
+            return "unavailable"
     return {
         "python": platform.python_version(), "platform": platform.platform(),
-        "tensorflow": version("tensorflow-cpu") if version("tensorflow-cpu") != "yok" else version("tensorflow"),
+        "tensorflow": version("tensorflow-cpu") if version("tensorflow-cpu") != "unavailable" else version("tensorflow"),
         "keras": version("keras"), "numpy": version("numpy"), "pandas": version("pandas"),
         "scikit-learn": version("scikit-learn"), "imbalanced-learn": version("imbalanced-learn"),
         "csv_sha256": hashlib.sha256(Path(csv_path).read_bytes()).hexdigest(), "threads": threads,
-        "not": "CPU, belirleyici işlemler açık. Kaggle P100 ile bit düzeyinde aynı sayılar beklenmez.",
+        "not": "CPU with deterministic operations. GPU runs may produce different values.",
     }
 
 
 def run_job(base, split, method, split_seed, run_seed, params, out_dir, arch, grid):
-    """Bir koşulu eğitir, test pencerelerinde değerlendirir ve kaydeder."""
+    """Train one run, evaluate it on the test windows, and save the outputs."""
     data = vh.prepare_run(base, split, method, run_seed)
     if grid:
         model, chosen, grid_rows = mk.grid_search(data, run_seed, arch=arch)
@@ -83,31 +75,31 @@ def run_job(base, split, method, split_seed, run_seed, params, out_dir, arch, gr
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--csv", required=True, help="ai4i2020.csv yolu")
-    parser.add_argument("--out", default="sonuclar", help="çıktı klasörü")
+    parser.add_argument("--csv", required=True, help="Path to ai4i2020.csv")
+    parser.add_argument("--out", default="results", help="Output directory")
     parser.add_argument("--arch", default="notebook", choices=["notebook", "two_layer"])
     parser.add_argument("--methods", nargs="+", default=list(vh.METHODS), choices=list(vh.METHODS))
     parser.add_argument("--split-seeds", nargs="+", type=int, default=[0])
     parser.add_argument("--run-seeds", nargs="+", type=int, default=[0])
-    parser.add_argument("--grid", action="store_true", help="36 yapılandırmalı ızgara araması (makale düzeni)")
+    parser.add_argument("--grid", action="store_true", help="Run the 36-setting hyperparameter search")
     parser.add_argument("--threads", type=int, default=1)
-    parser.add_argument("--shard", default="0/1", help="k/n: koşul listesinin k. parçası")
+    parser.add_argument("--shard", default="0/1", help="k/n: run shard k of n from the experiment list")
     return parser.parse_args()
 
 
 def main():
     args = parse_args()
     mk.configure_runtime(threads=args.threads, deterministic=True)
-    out_dir = Path(args.out) / "kosular"
+    out_dir = Path(args.out) / "runs"
     out_dir.mkdir(parents=True, exist_ok=True)
-    env_path = Path(args.out) / "ortam.json"
+    env_path = Path(args.out) / "environment.json"
     if not env_path.exists():
         env_path.write_text(json.dumps(environment_record(args.csv, args.threads), indent=1, ensure_ascii=False),
                             encoding="utf-8")
     shard_index, shard_count = (int(v) for v in args.shard.split("/"))
     base = vh.prepare_base(args.csv)
     if base["rf_selected"] != vh.PAPER_FEATURES:
-        print("UYARI: RF seçimi makale listesinden farklı. Makale listesi kullanılıyor:", base["rf_selected"])
+        print("Warning: Random Forest selected a different feature list. Using the notebook list:", base["rf_selected"])
     jobs = [(s, r, m) for s in args.split_seeds for r in args.run_seeds for m in args.methods]
     jobs = jobs[shard_index::shard_count]
     splits = {}
@@ -115,7 +107,7 @@ def main():
         arch_tag = args.arch + ("-grid" if args.grid else "")
         name = job_name(arch_tag, method, split_seed, run_seed)
         if (out_dir / f"{name}.json").exists():
-            print(f"[{number}/{len(jobs)}] atlandı (var): {name}", flush=True)
+            print(f"[{number}/{len(jobs)}] skipped (already exists): {name}", flush=True)
             continue
         if split_seed not in splits:
             splits[split_seed] = vh.prepare_split(base, split_seed)
@@ -124,7 +116,7 @@ def main():
                          args.arch, args.grid)
         metrics = record["metrics"]
         print(f"[{number}/{len(jobs)}] {name}  {time.time() - start:5.0f} sn  epoch={record['training']['epochs_run']}"
-              f"  macroF1={metrics['macro_f1']:.3f}  acc={metrics['accuracy']:.3f}  NF yanlış alarm={metrics['nf_false_alarms']}",
+              f"  macroF1={metrics['macro_f1']:.3f}  acc={metrics['accuracy']:.3f}  NF false alarms={metrics['nf_false_alarms']}",
               flush=True)
 
 

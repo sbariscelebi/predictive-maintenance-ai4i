@@ -1,19 +1,8 @@
-"""Makale not defterinin veri hattı. TensorFlow gerektirmez.
+"""Prepare the notebook data pipeline without TensorFlow.
 
-Kaynak: makalenin Kaggle not defteri (hücre 0). Adımlar ve sıra not defteriyle aynıdır.
-  1. AI4I okunur. UDI ve Product ID atılır. Etiket np.select ile kurulur (TWF=1, HDF=2, PWF=3, OSF=4, RNF=5).
-  2. Türetilmiş özellikler eklenir. Type için get_dummies(drop_first=True) kullanılır.
-  3. Random Forest ile 10 özellik seçilir. Not defterinde bu adım tüm veride yapılır.
-  4. %80 / %20 tabakalı bölme (makalenin split_seed=0 değeri).
-  5. MinMaxScaler yalnız eğitim satırlarına uydurulur.
-  6. NF sınıfı %50 azaltılır. Azınlık sınıflar hedef sayıya çıkarılır.
-  7. Pencereler sınıf grupları içinde kurulur (not defterindeki create_time_windows).
-  8. Sınıf ağırlıkları (alfa) pencere sayılarından hesaplanır.
-  9. Pencereler %80 eğitim / %20 doğrulama olarak bölünür.
-
-Karşılaştırmada yalnız 6. adımdaki örnekleyici değişir. Diğer her şey aynı kalır.
-Not defterinden devralınan ve burada bilerek korunan tasarım özellikleri README.md içinde listelenmiştir.
-"""
+Read AI4I, build features and labels, select features, split the rows, and scale
+the training data. Construct windows within each class after applying the selected
+resampling method."""
 from collections import Counter
 
 import numpy as np
@@ -28,21 +17,20 @@ FLAG_COLUMNS = ("TWF", "HDF", "PWF", "OSF", "RNF")
 WINDOW_SIZE = 5
 N_FEATURES = 10
 NEIGHBORS = 3
-# Not defterinin seçtiği 10 özellik (sıra, önem sırasıdır). Bu liste ayrıca RF ile yeniden hesaplanıp denetlenir.
+# The notebook's ten features in order of importance. Recompute the ranking to verify it.
 PAPER_FEATURES = [
     "Power", "Rotational speed [rpm]", "Power wear", "Torque [Nm]", "Temperature difference",
     "Temperature power", "Tool wear [min]", "Air temperature [K]", "Process temperature [K]", "Type_L",
 ]
-# Koşullar. Alanlar: reduce_nf (NF %50 azaltma), sampler (örnekleyici), loss ("paper" veya "equal"), shuffle (satır sırası).
-# Kayıp "paper": makalenin alfa ağırlıkları (pencere sayılarından). "equal": altı sınıfa eşit ağırlık (1/6).
-# Original ve RUS koşulları makale kaybıyla çok aşırı ağırlıklar alır (NF ağırlığı yaklaşık 0,001). Bu yüzden
-# bu iki koşul eşit ağırlıklı kayıpla da çalıştırılır. Örnekleyici koşullarında alfa değerleri hemen hemen aynıdır.
-# fallback=True: Borderline-SMOTE, "tehlike bölgesinde" örneği olmayan sınıfı sessizce atlar (kütüphane davranışı).
-# Atlanan sınıf için SMOTE ile hedef sayıya tamamlanır. Böylece tüm örnekleyiciler aynı hedef sayılara ulaşır.
-# "_nofb" koşulu kütüphane davranışını gösteren tanı koşuludur (README bölüm 6).
-# shuffle=True: örnekleme sonrası satırlar karıştırılır, sonra pencereler kurulur. Bu bir kontrol koşuludur.
-# Neden gerekli: not defterindeki pencereler, sınıf satırlarını dizi sırasıyla birleştirir. ADASYN çıktısında ardışık
-# sentetik satırlar aynı taban örnekten türer. Pencereler bu yüzden neredeyse sabit olur (README bölüm 6).
+# Each condition specifies NF undersampling, a resampler, a loss, and whether to shuffle rows.
+# The paper loss uses inverse-frequency window weights. Equal loss assigns each class 1/6.
+# Run Original and RUS with equal weights as separate controls.
+# Borderline-SMOTE can skip classes that have no borderline samples.
+# Use SMOTE to bring skipped classes up to their targets.
+# Methods with the _nofb suffix disable this fallback.
+# Shuffle after resampling and before window construction for the row-order control.
+# Notebook windows group rows by class and preserve the row order.
+# Consecutive synthetic ADASYN rows may come from the same source sample.
 METHODS = {
     "Original": dict(reduce_nf=False, sampler=None, loss="paper", shuffle=False),
     "RUS": dict(reduce_nf=True, sampler=None, loss="paper", shuffle=False),
@@ -59,16 +47,16 @@ PAPER_METHOD = "RUS+ADASYN"
 
 
 def load_ai4i(csv_path):
-    """Veriyi okur. UDI ve Product ID atılır. Eksik değer varsa hata verir."""
+    """Read the data, drop UDI and Product ID, and reject missing values."""
     df = pd.read_csv(csv_path)
     df = df.drop(columns=["UDI", "Product ID"])
     if df.isnull().any().any():
-        raise ValueError("Veri setinde eksik değerler var.")
+        raise ValueError("The dataset contains missing values.")
     return df
 
 
 def build_label(df):
-    """Beş arıza bayrağından tek sınıf etiketi kurar. Öncelik sırası not defteriyle aynıdır."""
+    """Assign one class from the five fault flags using the notebook's precedence."""
     df = df.copy()
     conditions = [df[name] == 1 for name in FLAG_COLUMNS]
     df["Machine failure"] = np.select(conditions, [1, 2, 3, 4, 5], default=0)
@@ -76,7 +64,7 @@ def build_label(df):
 
 
 def add_engineered_features(df):
-    """Power, Power wear, Temperature difference, Temperature power ve Type one-hot (drop_first)."""
+    """Build power, power wear, temperature difference, and temperature power, plus one-hot encoding for Type with the first level dropped."""
     df = df.copy()
     rpm, torque = df["Rotational speed [rpm]"], df["Torque [Nm]"]
     df["Power"] = np.where((rpm != 0) & (torque != 0), rpm * torque, 0)
@@ -87,14 +75,14 @@ def add_engineered_features(df):
 
 
 def split_features_labels(df):
-    """X (float) ve tamsayı etiket döndürür."""
+    """Return floating-point features and integer labels."""
     X = df.drop(columns=["Machine failure"]).astype(float)
     y = LabelEncoder().fit_transform(df["Machine failure"])
     return X, y
 
 
 def select_features_rf(X, y, n_features=N_FEATURES):
-    """Not defterindeki RF özellik seçimi: GridSearchCV(cv=2, f1_weighted), tüm veri."""
+    """Rank features on all rows using two-fold Random Forest grid search and weighted F1."""
     rf = RandomForestClassifier(random_state=0)
     grid = GridSearchCV(rf, {"n_estimators": [100], "max_depth": [20]}, cv=2, scoring="f1_weighted", n_jobs=-1)
     grid.fit(X, y)
@@ -103,7 +91,7 @@ def select_features_rf(X, y, n_features=N_FEATURES):
 
 
 def paper_split(X, y, split_seed, test_size=0.2, min_samples_per_class=1):
-    """Not defterindeki custom_stratified_split. min_samples_per_class=1 ile hiçbir satır taşınmaz."""
+    """Reproduce the stratified split. With min_samples_per_class=1, no rows are moved."""
     X_train, X_test, y_train, y_test = train_test_split(
         X, y, test_size=test_size, stratify=y, random_state=split_seed)
     X_train_df = pd.DataFrame(X_train)
@@ -125,13 +113,13 @@ def paper_split(X, y, split_seed, test_size=0.2, min_samples_per_class=1):
 
 
 def scale_train_test(X_train, X_test):
-    """MinMaxScaler(0, 1) yalnız eğitim satırlarına uydurulur."""
+    """Fit the min-max scaler on training rows only."""
     scaler = MinMaxScaler(feature_range=(0, 1))
     return scaler.fit_transform(X_train), scaler.transform(X_test)
 
 
 def downsample_majority(X_train, y_train, feature_names, run_seed, fraction=0.5):
-    """NF sınıfından rastgele %50 tutulur. Not defterindeki df_maj.sample(frac=0.5) adımıdır."""
+    """Randomly keep half of the NF rows as in the notebook."""
     df_train = pd.DataFrame(X_train, columns=feature_names)
     df_train["label"] = y_train
     majority = df_train[df_train["label"] == 0]
@@ -141,7 +129,7 @@ def downsample_majority(X_train, y_train, feature_names, run_seed, fraction=0.5)
 
 
 def oversampling_targets(y):
-    """Her azınlık sınıf için en az 1500, RNF için en az 2000 örnek. NF hedefi kendi sayısıdır."""
+    """Target at least 1,500 samples per minority class and 2,000 for RNF. Keep the NF count fixed."""
     counts = Counter(y)
     targets = {int(cls): max(counts[cls], 1500) for cls in np.unique(y)}
     if 5 in targets:
@@ -150,7 +138,7 @@ def oversampling_targets(y):
 
 
 def make_sampler(name, targets, seed):
-    """Aynı hedef sayılar ve aynı komşu sayısı (3) ile örnekleyici kurar."""
+    """Build a resampler with the common target counts and three neighbors."""
     if name == "adasyn":
         return ADASYN(random_state=seed, sampling_strategy=targets, n_neighbors=NEIGHBORS)
     if name == "smote":
@@ -160,11 +148,11 @@ def make_sampler(name, targets, seed):
                                m_neighbors=10, kind="borderline-1")
     if name == "ros":
         return RandomOverSampler(random_state=seed, sampling_strategy=targets)
-    raise ValueError(f"Bilinmeyen örnekleyici: {name}")
+    raise ValueError(f"Unknown resampler: {name}")
 
 
 def fill_missing_classes(X_res, y_res, X_orig, y_orig, targets, seed):
-    """Hedefe ulaşamayan sınıfları SMOTE ile tamamlar. Yeni satırlar sona eklenir (diğer örnekleyicilerle aynı düzen)."""
+    """Use SMOTE to fill classes below their targets and append the generated rows."""
     counts_res, counts_orig = Counter(y_res.tolist()), Counter(y_orig.tolist())
     missing = {c: counts_orig[c] + (t - counts_res[c]) for c, t in targets.items() if counts_res[c] < t}
     if not missing:
@@ -175,7 +163,7 @@ def fill_missing_classes(X_res, y_res, X_orig, y_orig, targets, seed):
 
 
 def resample_rows(X_train, y_train, feature_names, method, run_seed):
-    """Koşula göre satır düzeyinde yeniden örnekleme. Pencerelerden ÖNCE yapılır (not defterindeki sıra)."""
+    """Resample rows for the selected condition before forming windows."""
     config = METHODS[method]
     if config["reduce_nf"]:
         X_train, y_train = downsample_majority(X_train, y_train, feature_names, run_seed)
@@ -195,11 +183,9 @@ def resample_rows(X_train, y_train, feature_names, method, run_seed):
 
 
 def create_time_windows(X, y, window_size=WINDOW_SIZE, min_samples=5):
-    """Not defterindeki create_time_windows. Pencereler sınıf grupları içinde, dizi sırasıyla kurulur.
+    """Form windows within each class in row order, using the last row's label.
 
-    Bir sınıfta min_samples'tan az satır varsa her satır 5 kez tekrarlanarak tek pencere olur.
-    Pencere etiketi, penceredeki son satırın etiketidir.
-    """
+If a class has fewer than min_samples rows, repeat each row to form a window."""
     X_windows, y_windows = [], []
     for cls in np.unique(y):
         idx = np.where(y == cls)[0]
@@ -215,19 +201,19 @@ def create_time_windows(X, y, window_size=WINDOW_SIZE, min_samples=5):
 
 
 def class_alpha(y_windows, n_classes=len(CLASS_NAMES)):
-    """Not defterindeki sınıf ağırlıkları: toplam / sınıf sayısı, sonra toplamı 1 yapacak şekilde ölçekleme."""
+    """Normalize the inverse-frequency window weights to sum to one."""
     counts = Counter(y_windows.tolist())
     raw = [len(y_windows) / counts[i] for i in range(n_classes)]
     return [value / sum(raw) for value in raw]
 
 
 def split_validation(X_windows, y_windows, run_seed):
-    """Pencerelerin %20'si doğrulama olur. Doğrulama sentetik örnek içerebilir (not defterindeki sıra)."""
+    """Hold out 20% of the windows for validation. This split can contain synthetic examples."""
     return train_test_split(X_windows, y_windows, test_size=0.2, random_state=run_seed, stratify=y_windows)
 
 
 def prepare_base(csv_path):
-    """Veriyi okur, özellikleri kurar ve RF seçimini yapar. Bir kez çalıştırılır."""
+    """Read the data, construct the features, and rank them once with Random Forest."""
     df = add_engineered_features(build_label(load_ai4i(csv_path)))
     X, y = split_features_labels(df)
     rf_selected = select_features_rf(X, y)
@@ -235,7 +221,7 @@ def prepare_base(csv_path):
 
 
 def prepare_split(base, split_seed):
-    """Bir 80/20 bölme: ölçeklenmiş eğitim satırları ve test pencereleri. Test pencereleri tüm koşullarda aynıdır."""
+    """Prepare an 80/20 split. The test windows are shared by all conditions."""
     features = base["features"]
     X_train, X_test, y_train, y_test = paper_split(base["X"][features], base["y"], split_seed)
     X_train, X_test = scale_train_test(X_train, X_test)
@@ -245,7 +231,7 @@ def prepare_split(base, split_seed):
 
 
 def prepare_run(base, split, method, run_seed):
-    """Bir koşul için eğitim, doğrulama ve test dizilerini kurar."""
+    """Prepare training, validation, and test arrays for one condition."""
     features = base["features"]
     X_res, y_res, before = resample_rows(split["X_train"], split["y_train"], features, method, run_seed)
     X_w, y_w = create_time_windows(X_res, y_res)

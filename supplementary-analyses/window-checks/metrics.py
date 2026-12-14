@@ -1,4 +1,4 @@
-"""Test pencereleri için ölçütler. TensorFlow gerektirmez."""
+"""Compute test-window metrics without TensorFlow."""
 import numpy as np
 from sklearn.metrics import (accuracy_score, confusion_matrix, f1_score, matthews_corrcoef,
                              precision_recall_fscore_support)
@@ -7,12 +7,9 @@ CLASS_NAMES = ("NF", "TWF", "HDF", "PWF", "OSF", "RNF")
 
 
 def evaluate_predictions(y_true, y_pred):
-    """Genel ölçütler, sınıf tablosu ve karışıklık matrisi döndürür.
+    """Return aggregate metrics, per-class metrics, and the confusion matrix.
 
-    macro_f1 altı sınıfın F1 ortalamasıdır (makalenin Tablo 3 ölçütü).
-    balanced_accuracy altı sınıfın duyarlılık (recall) ortalamasıdır.
-    nf_false_alarms, normal (NF) pencerelerden arıza olarak işaretlenenlerin sayısıdır.
-    """
+Macro-F1 averages F1 over all six classes. Balanced accuracy averages recall."""
     labels = np.arange(len(CLASS_NAMES))
     cm = confusion_matrix(y_true, y_pred, labels=labels)
     precision, recall, f1, support = precision_recall_fscore_support(y_true, y_pred, labels=labels, zero_division=0)

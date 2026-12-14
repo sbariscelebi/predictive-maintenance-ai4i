@@ -1,12 +1,6 @@
-"""Tekrar üretilebilirlik testi: kayıtlı bir koşuyu yeni bir süreçte baştan eğitir ve olasılıkları karşılaştırır.
+"""Retrain one stored run and compare its probabilities with the saved values.
 
-Kullanım (bu klasörden):
-  python yeniden_uretim_testi.py --csv ai4i2020.csv
-  python yeniden_uretim_testi.py --csv ai4i2020.csv --method RUS+ADASYN --split-seed 0 --run-seed 3
-
-Aynı ortamda (CPU, tek iş parçacığı, belirleyici işlemler) olasılıkların bit düzeyinde aynı çıkması beklenir.
-Çıktı: sonuclar/yeniden_uretim.txt
-"""
+    python check_reproducibility.py --csv ai4i2020.csv --method RUS+ADASYN --split-seed 0 --run-seed 3"""
 import argparse
 import sys
 from pathlib import Path
@@ -15,16 +9,16 @@ sys.dont_write_bytecode = True
 
 import numpy as np
 
-import calistir as cal
-import model_keras as mk
-import veri_hatti as vh
+import run_experiments as cal
+import transformer_model as mk
+import data_pipeline as vh
 
 
 def stored_probabilities(results, arch, method, split_seed, run_seed):
     name = cal.job_name(arch, method, split_seed, run_seed)
-    path = Path(results) / "kosular" / f"{name}.npz"
+    path = Path(results) / "runs" / f"{name}.npz"
     if not path.exists():
-        raise FileNotFoundError(f"Kayıtlı koşu yok: {path}")
+        raise FileNotFoundError(f"No saved run: {path}")
     return name, np.load(path)["proba"]
 
 
@@ -46,7 +40,7 @@ def compare(stored, fresh):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--csv", required=True)
-    parser.add_argument("--results", default="sonuclar")
+    parser.add_argument("--results", default="results")
     parser.add_argument("--arch", default="notebook")
     parser.add_argument("--method", default="RUS+ADASYN")
     parser.add_argument("--split-seed", type=int, default=0)
@@ -56,10 +50,10 @@ def main():
     name, stored = stored_probabilities(args.results, args.arch, args.method, args.split_seed, args.run_seed)
     fresh = rerun_probabilities(args.csv, args.arch, args.method, args.split_seed, args.run_seed)
     result = compare(stored, fresh)
-    text = (f"Koşu: {name}\nEn büyük mutlak olasılık farkı: {result['max_abs_diff']:.3g}\n"
-            f"Bit düzeyinde aynı (float32): {result['same_bits']}\nTahmin edilen sınıflar aynı: {result['same_labels']}\n")
+    text = (f"Run: {name}\nMaximum absolute probability difference: {result['max_abs_diff']:.3g}\n"
+            f"Bitwise identical (float32): {result['same_bits']}\nPredicted classes match: {result['same_labels']}\n")
     print(text)
-    out = Path(args.results) / f"yeniden_uretim_{name}.txt"
+    out = Path(args.results) / f"reproducibility_{name}.txt"
     out.write_text(text, encoding="utf-8")
 
 

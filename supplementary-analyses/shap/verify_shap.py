@@ -42,9 +42,7 @@ class PositionalEncoding(tf.keras.layers.Layer):
         return x + self.pos_encoding[:tf.shape(x)[1], :]
 
 def create_transformer_model(window_size, n_features, num_classes, units=32, dropout_rate=0.3, learning_rate=0.001, num_heads=2):
-    """
-    Transformer modeli oluşturur.
-    """
+    """Build the Transformer classifier."""
     inputs = Input(shape=(window_size, n_features))
     x = PositionalEncoding(window_size, n_features)(inputs)
     x = MultiHeadAttention(num_heads=num_heads, key_dim=units // num_heads)(x, x)
@@ -82,7 +80,7 @@ def explain(data):
 from pathlib import Path
 from hashlib import sha256
 from sklearn.metrics import classification_report,confusion_matrix
-import classes6_35pt as graph
+import plot_class_shap as graph
 
 def evaluate(data):
     prob=predict_windows(data["X"])

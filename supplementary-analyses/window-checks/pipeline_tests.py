@@ -1,9 +1,6 @@
-"""Hat testleri. Kullanım: python testler.py   (TensorFlow kuruluysa model testleri de çalışır)
+"""Check window construction, sampling, scaling, and metrics.
 
-Her test küçük bir sorudur: pencereler elle kurulanla aynı mı, hedef sayılara ulaşılıyor mu,
-test pencereleri tüm koşullarda aynı mı, ölçütler elle hesaplananla aynı mı.
-Çıktı: sonuclar/test_sonuclari.txt
-"""
+Run with python pipeline_tests.py. The model check also runs if TensorFlow is installed."""
 import sys
 import traceback
 from collections import Counter
@@ -13,8 +10,8 @@ sys.dont_write_bytecode = True
 
 import numpy as np
 
-import degerlendirme as dg
-import veri_hatti as vh
+import metrics as dg
+import data_pipeline as vh
 
 CSV_CANDIDATES = [Path("../ai4i2020.csv"), Path("ai4i2020.csv"), Path("../../ai4i2020.csv")]
 _CACHE = {}
@@ -24,7 +21,7 @@ def find_csv():
     for path in CSV_CANDIDATES:
         if path.is_file():
             return path
-    raise FileNotFoundError("ai4i2020.csv bulunamadı. Dosyayı bu klasörün bir üstüne koyun.")
+    raise FileNotFoundError("Could not find ai4i2020.csv. Place it in the parent directory.")
 
 
 def base_and_split():
@@ -40,10 +37,10 @@ def test_windows_manual():
     windows, labels = vh.create_time_windows(X, y, window_size=5, min_samples=5)
     idx0 = np.where(y == 0)[0]
     class0 = windows[labels == 0]
-    assert len(class0) == len(idx0) - 5 + 1, "NF pencere sayısı: satır sayısı eksi 4"
-    assert np.array_equal(class0[0], X[idx0[:5]]), "ilk pencere sınıf sıralı satırlardan kurulmalı"
-    assert np.array_equal(class0[2], X[idx0[2:7]]), "kayma adımı 1 olmalı"
-    assert (labels == 1).sum() == 3, "sınıf 1'de 3 satır var, satır başına bir pencere"
+    assert len(class0) == len(idx0) - 5 + 1, "The NF window count must equal the row count minus four."
+    assert np.array_equal(class0[0], X[idx0[:5]]), "The first window must use the first consecutive rows of its class."
+    assert np.array_equal(class0[2], X[idx0[2:7]]), "The sliding-window stride must be one."
+    assert (labels == 1).sum() == 3, "Class 1 has three rows and should yield one window per row."
 
 
 def test_small_class_repeats_row():
@@ -51,8 +48,8 @@ def test_small_class_repeats_row():
     y = np.array([0] * 6 + [1] * 4)
     windows, labels = vh.create_time_windows(X, y)
     small = windows[labels == 1]
-    assert len(small) == 4, "az örnekli sınıfta satır başına bir pencere"
-    assert all(np.array_equal(w, np.repeat(w[:1], 5, axis=0)) for w in small), "satır 5 kez tekrarlanmalı"
+    assert len(small) == 4, "A class with too few rows should yield one window per row."
+    assert all(np.array_equal(w, np.repeat(w[:1], 5, axis=0)) for w in small), "Each row must be repeated five times."
 
 
 def test_window_label_is_last_row_of_class():
@@ -65,8 +62,8 @@ def test_window_label_is_last_row_of_class():
 def test_alpha_inverse_frequency():
     y = np.array([0] * 8 + [1] * 4 + [2] * 2 + [3] * 2 + [4] * 2 + [5] * 2)
     alpha = vh.class_alpha(y)
-    assert abs(sum(alpha) - 1) < 1e-12, "alfa toplamı 1 olmalı"
-    assert abs(alpha[1] / alpha[0] - 2.0) < 1e-12 and abs(alpha[2] / alpha[1] - 2.0) < 1e-12, "ters orantılı"
+    assert abs(sum(alpha) - 1) < 1e-12, "The alpha weights must sum to one."
+    assert abs(alpha[1] / alpha[0] - 2.0) < 1e-12 and abs(alpha[2] / alpha[1] - 2.0) < 1e-12, "Weights must be inversely proportional to class counts."
 
 
 def test_targets_reached_by_oversamplers():
@@ -74,10 +71,10 @@ def test_targets_reached_by_oversamplers():
     for method in ("RUS+ROS", "RUS+SMOTE", "RUS+BorderlineSMOTE"):
         run = vh.prepare_run(base, split, method, 0)
         after = run["rows_after_oversampling"]
-        assert after == {0: 3861, 1: 1500, 2: 1500, 3: 1500, 4: 1500, 5: 2000}, f"{method} hedef sayılar: {after}"
+        assert after == {0: 3861, 1: 1500, 2: 1500, 3: 1500, 4: 1500, 5: 2000}, f"{method} target counts: {after}"
     adasyn = vh.prepare_run(base, split, "RUS+ADASYN", 0)["rows_after_oversampling"]
     for cls, target in {1: 1500, 2: 1500, 3: 1500, 4: 1500, 5: 2000}.items():
-        assert target <= adasyn[cls] <= target + 30, f"ADASYN sınıf {cls}: {adasyn[cls]}"
+        assert target <= adasyn[cls] <= target + 30, f"ADASYN class {cls}: {adasyn[cls]}"
 
 
 def test_borderline_fallback_reaches_targets_in_all_splits():
@@ -88,7 +85,7 @@ def test_borderline_fallback_reaches_targets_in_all_splits():
         assert run["rows_after_oversampling"] == {0: 3861, 1: 1500, 2: 1500, 3: 1500, 4: 1500, 5: 2000}, \
             (split_seed, run["rows_after_oversampling"])
     skipped = vh.prepare_run(base, vh.prepare_split(base, 1), "RUS+BorderlineSMOTE_nofb", 0)["rows_after_oversampling"]
-    assert skipped[5] == 14, "kütüphane davranışı: RNF bölme 1'de atlanır"
+    assert skipped[5] == 14, "Borderline-SMOTE skips RNF in split 1."
 
 
 def test_shuffled_adasyn_has_same_counts_but_different_order():
@@ -111,12 +108,12 @@ def test_split_counts_add_up():
     base, split = base_and_split()
     total = Counter(base["y"].tolist())
     for cls in range(6):
-        assert split["train_rows"][cls] + split["test_rows"][cls] == total[cls], f"sınıf {cls}"
+        assert split["train_rows"][cls] + split["test_rows"][cls] == total[cls], f"class {cls}"
 
 
 def test_scaler_fit_on_train_only():
     base, split = base_and_split()
-    assert np.allclose(split["X_train"].min(axis=0), 0) and np.allclose(split["X_train"].max(axis=0), 1), "eğitimde [0,1]"
+    assert np.allclose(split["X_train"].min(axis=0), 0) and np.allclose(split["X_train"].max(axis=0), 1), "Training values must be within [0, 1]."
 
 
 def test_data_prep_is_deterministic():
@@ -126,7 +123,7 @@ def test_data_prep_is_deterministic():
     for key in ("X_train", "y_train", "X_val", "y_val", "X_test"):
         assert np.array_equal(a[key], b[key]), key
     c = vh.prepare_run(base, split, "RUS+ADASYN", 6)
-    assert not np.array_equal(a["X_train"], c["X_train"]), "farklı tohum farklı veri vermeli"
+    assert not np.array_equal(a["X_train"], c["X_train"]), "A different seed should produce different sampled data."
 
 
 def test_equal_loss_alpha():
@@ -149,9 +146,9 @@ def test_metrics_against_hand_calculation():
 
 def test_model_parameter_count_and_loss():
     try:
-        import model_keras as mk
+        import transformer_model as mk
     except ImportError:
-        return "atlandı (TensorFlow yok)"
+        return "Skipped because TensorFlow is unavailable."
     import tensorflow as tf
     model = mk.create_transformer_model(5, 10, 6, [1 / 6] * 6, units=32, dropout_rate=0.4, learning_rate=0.001)
     assert model.count_params() == 1472, model.count_params()
@@ -162,7 +159,7 @@ def test_model_parameter_count_and_loss():
     expected = float(np.mean([-np.log(0.7) * 0.1, -np.log(0.5) * 0.3]))
     assert abs(value - expected) < 1e-5, (value, expected)
     pe = mk.PositionalEncoding.positional_encoding(5, 10)
-    assert np.allclose(pe[0, 0::2], 0) and np.allclose(pe[0, 1::2], 1), "konum 0: sin=0, cos=1"
+    assert np.allclose(pe[0, 0::2], 0) and np.allclose(pe[0, 1::2], 1), "At position zero, sine must be zero and cosine one."
 
 
 def run_all():
@@ -171,18 +168,18 @@ def run_all():
     for name, fn in tests:
         try:
             note = fn()
-            lines.append(f"[TAMAM] {name}" + (f" ({note})" if note else ""))
+            lines.append(f"[PASS] {name}" + (f" ({note})" if note else ""))
             passed += 1
         except Exception:
-            lines.append(f"[HATA ] {name}\n{traceback.format_exc()}")
-    lines.append(f"\n{passed}/{len(tests)} test geçti")
+            lines.append(f"[FAIL] {name}\n{traceback.format_exc()}")
+    lines.append(f"\n{passed}/{len(tests)} tests passed")
     return "\n".join(lines), passed == len(tests)
 
 
 if __name__ == "__main__":
     text, ok = run_all()
     print(text)
-    out = Path("sonuclar")
+    out = Path("results")
     out.mkdir(exist_ok=True)
-    (out / "test_sonuclari.txt").write_text(text + "\n", encoding="utf-8")
+    (out / "test_results.txt").write_text(text + "\n", encoding="utf-8")
     sys.exit(0 if ok else 1)

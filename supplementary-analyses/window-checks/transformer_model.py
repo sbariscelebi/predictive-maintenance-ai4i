@@ -1,19 +1,8 @@
-"""Makale not defterinin Keras modeli ve eğitim düzeni.
+"""Define the notebook Keras model and training procedure.
 
-Model: create_transformer_model (not defteri). Tek MultiHeadAttention katmanı, 2 kafa, key_dim = units // 2.
-  Giriş (5, 10) -> sinüs konum kodlaması (d_model = 10) -> MHA -> Dropout -> LayerNorm -> zaman ortalaması -> Dense(6, softmax).
-Eğitim: Adam, ağırlıklı kategorik çapraz entropi (alfa), en çok 50 epoch,
-  EarlyStopping(val_loss, min_delta=0.001, patience=10, restore_best_weights), ReduceLROnPlateau(0.5, patience=5, min_lr=1e-5).
-
-Not defterinden tek teknik fark: tf.reduce_mean(x, axis=1) yerine GlobalAveragePooling1D kullanılır.
-İkisi aynı işlemdir (zaman ekseninde ortalama). Keras 3'te ham tf işlemi simgesel tensöre uygulanamadığı için değiştirildi.
-MacroF1Callback eğitimi etkilemiyordu (yalnız günlüğe yazıyordu), hız için çıkarıldı.
-
-Ek mimari ("two_layer"): makalenin Tablo 1 metnine göre iki katmanlı encoder (Dense(units) giriş projeksiyonu, sinüs kodlama,
-2 x [MHA(2 kafa, key_dim=32) + artık bağlantı + LayerNorm + FFN(2 x units) + artık bağlantı + LayerNorm], zaman ortalaması, Dense(6)).
-Tablo 1 FFN genişliğini ve artık bağlantıları belirtmez. Bu seçimler tahmindir. Parametre sayısı units=32 için 26.022'dir.
-Makaledeki "yaklaşık 0,45 milyon" değeri Tablo 1'deki boyutlardan elde edilemez. Bu mimari yalnız duyarlılık analizi içindir.
-"""
+The notebook model has one two-head attention layer. The two-layer variant supports
+the architecture sensitivity analysis. Both use sinusoidal positional encoding,
+class-weighted categorical cross-entropy, Adam, and validation-loss callbacks."""
 import os
 
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
@@ -38,7 +27,7 @@ PAPER_GRID = {
 
 
 def configure_runtime(threads=1, deterministic=True):
-    """İş parçacığı sayısını ve belirleyiciliği ayarlar. TensorFlow işlemi çalışmadan önce çağrılmalıdır."""
+    """Set thread counts and determinism before TensorFlow runs any operations."""
     tf.config.threading.set_intra_op_parallelism_threads(threads)
     tf.config.threading.set_inter_op_parallelism_threads(1)
     if deterministic:
@@ -46,12 +35,12 @@ def configure_runtime(threads=1, deterministic=True):
 
 
 def set_seed(seed):
-    """Python, NumPy ve TensorFlow tohumlarını birlikte ayarlar."""
+    """Set the Python, NumPy, and TensorFlow random seeds."""
     tf.keras.utils.set_random_seed(int(seed))
 
 
 class PositionalEncoding(layers.Layer):
-    """Sabit sinüs konum kodlaması. Not defterindeki sınıfla aynıdır (d_model = özellik sayısı)."""
+    """Apply fixed sinusoidal positional encoding with one dimension per input feature."""
 
     def __init__(self, window_size, d_model, **kwargs):
         super().__init__(**kwargs)
@@ -78,7 +67,7 @@ class PositionalEncoding(layers.Layer):
 
 
 def weighted_cce(alpha):
-    """Ağırlıklı kategorik çapraz entropi. Ağırlık, gerçek sınıfın alfa değeridir."""
+    """Compute categorical cross-entropy weighted by the true class's alpha."""
     alpha_tensor = tf.constant(alpha, dtype=tf.float32)
 
     def loss(y_true, y_pred):
@@ -107,7 +96,7 @@ def create_transformer_model(window_size, n_features, num_classes, alpha, units=
 
 def create_two_layer_model(window_size, n_features, num_classes, alpha, units=32, dropout_rate=0.3,
                            learning_rate=0.001, num_heads=2, key_dim=32, num_layers=2):
-    """Makale Tablo 1 metnine göre iki katmanlı encoder (duyarlılık analizi, not defterinde yoktur)."""
+    """Build the two-layer encoder variant used for architecture sensitivity checks."""
     inputs = layers.Input(shape=(window_size, n_features))
     x = layers.Dense(units)(inputs)
     x = PositionalEncoding(window_size, units)(x)
@@ -129,7 +118,7 @@ ARCHITECTURES = {"notebook": create_transformer_model, "two_layer": create_two_l
 
 
 def make_callbacks():
-    """Not defterindeki erken durdurma ve öğrenme oranı azaltma ayarları."""
+    """Return the notebook's early stopping and learning rate reduction callbacks."""
     early = tf.keras.callbacks.EarlyStopping(monitor="val_loss", min_delta=0.001, patience=10, mode="min",
                                              restore_best_weights=True, verbose=0)
     reduce = tf.keras.callbacks.ReduceLROnPlateau(monitor="val_loss", factor=0.5, patience=5, min_lr=0.00001,
@@ -138,7 +127,7 @@ def make_callbacks():
 
 
 def restored_epoch(val_loss, min_delta=0.001):
-    """EarlyStopping(min_delta) kuralına göre en iyi sayılan epoch (restore_best_weights bu epoch'u yükler)."""
+    """Find the epoch whose weights are restored under the early-stopping min_delta rule."""
     best, best_epoch = np.inf, 1
     for epoch, value in enumerate(val_loss, start=1):
         if value < best - min_delta:
@@ -147,7 +136,7 @@ def restored_epoch(val_loss, min_delta=0.001):
 
 
 def train_model(data, params, seed, arch="notebook"):
-    """Tek koşul için model eğitir. Döndürür: model, bilgi sözlüğü."""
+    """Train one configuration and return the model and training metadata."""
     tf.keras.backend.clear_session()
     set_seed(seed)
     model = ARCHITECTURES[arch](data["X_train"].shape[1], data["X_train"].shape[2], NUM_CLASSES, data["alpha"],
@@ -174,18 +163,14 @@ def train_model(data, params, seed, arch="notebook"):
 
 
 def predict_proba(model, X, batch_size=1024):
-    """Test olasılıkları ve tahmin süresi."""
+    """Return test probabilities and prediction time."""
     start = time.time()
     proba = model.predict(X, batch_size=batch_size, verbose=0)
     return proba, time.time() - start
 
 
 def grid_search(data, seed, grid=None, arch="notebook"):
-    """Makalenin 36 yapılandırmalı ızgara araması. Seçim ölçütü: doğrulama macro-F1 (not defterindeki gibi).
-
-    Not defterindeki gibi, kesin olarak daha iyi olan ilk yapılandırma tutulur. Eşitlikte ilk bulunan kalır.
-    Döndürür: en iyi model, en iyi parametreler, tüm sonuçlar.
-    """
+    """Search 36 settings and select the first one with the highest validation macro-F1."""
     grid = grid or PAPER_GRID
     best_score, best_params, best_model, results = 0.0, None, None, []
     for units in grid["units"]:

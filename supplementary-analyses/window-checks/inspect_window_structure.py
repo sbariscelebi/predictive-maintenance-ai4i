@@ -1,14 +1,6 @@
-"""Pencere yapısı denetimi: örnekleyicinin çıktı sırası pencereleri nasıl etkiliyor?
+"""Measure how the resampler's output order affects the windows.
 
-Kullanım (bu klasörden):  python pencere_yapisi.py --csv ai4i2020.csv
-Çıktı: sonuclar/pencere_yapisi.txt
-
-Not defterindeki create_time_windows, bir sınıfın satırlarını dizi sırasıyla birleştirir.
-ADASYN çıktısında ardışık sentetik satırlar aynı taban örnekten türer (imblearn, np.repeat ile satır sırası).
-Bu yüzden ADASYN pencereleri neredeyse sabit olur. SMOTE, Borderline-SMOTE ve rastgele çoğaltmada sıra rastgeledir.
-Ölçüt 1: pencere içi standart sapma (5 satırın, 10 özellik üzerinden ortalaması, MinMax ölçekli).
-Ölçüt 2: ADASYN sentetik satırlarında ardışık iki satır arasındaki ortalama Öklid uzaklığı, karıştırılmış sıra ile karşılaştırılır.
-"""
+    python inspect_window_structure.py --csv ai4i2020.csv"""
 import argparse
 import sys
 from pathlib import Path
@@ -17,13 +9,13 @@ sys.dont_write_bytecode = True
 
 import numpy as np
 
-import veri_hatti as vh
+import data_pipeline as vh
 
 METHOD_ORDER = ["RUS+ADASYN", "RUS+ADASYN_shuffled", "RUS+SMOTE", "RUS+BorderlineSMOTE", "RUS+ROS", "RUS"]
 
 
 def within_window_sd(windows):
-    """Pencere içi standart sapma. windows: (n, 5, 10)."""
+    """Return within-window standard deviations for windows shaped (n, 5, 10)."""
     return float(np.mean(windows.std(axis=1)))
 
 
@@ -36,7 +28,7 @@ def format_row(name, values):
 
 
 def adjacent_distance(X_synthetic, order=None):
-    """Ardışık satırlar arası ortalama Öklid uzaklığı."""
+    """Compute the mean Euclidean distance between consecutive rows."""
     rows = X_synthetic if order is None else X_synthetic[order]
     return float(np.linalg.norm(np.diff(rows, axis=0), axis=1).mean())
 
@@ -44,8 +36,8 @@ def adjacent_distance(X_synthetic, order=None):
 def build_report(csv_path, split_seed=0, run_seed=0):
     base = vh.prepare_base(csv_path)
     split = vh.prepare_split(base, split_seed)
-    lines = ["Pencere yapısı denetimi (bölme %d, tohum %d)" % (split_seed, run_seed), "",
-             "Ortalama pencere içi standart sapma (MinMax ölçekli özellikler)",
+    lines = ["Window structure audit (split %d, seed %d)" % (split_seed, run_seed), "",
+             "Mean within-window standard deviation (min-max scaled features)",
              f"{'':24s} " + " ".join(f"{name:>6s}" for name in vh.CLASS_NAMES)]
     reference = vh.prepare_run(base, split, "RUS+ADASYN", run_seed)
     lines.append(format_row("TEST pencereleri", class_sd_row(reference["X_test"], reference["y_test"])))
@@ -55,30 +47,27 @@ def build_report(csv_path, split_seed=0, run_seed=0):
         labels = np.concatenate([run["y_train"], run["y_val"]])
         lines.append(format_row(method, class_sd_row(windows, labels)))
     X_res, y_res, _ = vh.resample_rows(split["X_train"], split["y_train"], base["features"], "RUS+ADASYN", run_seed)
-    lines += ["", "ADASYN sentetik satırlarında ardışık iki satır arası ortalama uzaklık",
-              "(özgün azınlık satırları hariç, yalnız eklenen sentetik kısım)"]
+    lines += ["", "Mean distance between consecutive synthetic ADASYN rows",
+              "(Only the appended synthetic rows are included.)"]
     original = vh.downsample_majority(split["X_train"], split["y_train"], base["features"], run_seed)[1]
     for cls in range(1, 6):
         start = int((original == cls).sum())
         synthetic = X_res[y_res == cls][start:]
         shuffled = np.random.default_rng(0).permutation(len(synthetic))
-        lines.append(f"  {vh.CLASS_NAMES[cls]:4s} dizi sırası {adjacent_distance(synthetic):.3f} | "
-                     f"karıştırılmış sıra {adjacent_distance(synthetic, shuffled):.3f} | sentetik satır {len(synthetic)}")
-    lines += ["", "Yorum: ADASYN pencereleri (satırlar çıktı sırasında) azınlık sınıflarda neredeyse sabittir.",
-              "Test pencereleri ve SMOTE, Borderline-SMOTE, rastgele çoğaltma pencereleri çok daha değişkendir.",
-              "Satırlar karıştırıldığında ADASYN pencereleri de değişken olur (RUS+ADASYN_shuffled satırı)."]
+        lines.append(f"  {vh.CLASS_NAMES[cls]:4s} in output order {adjacent_distance(synthetic):.3f} | "
+                     f"shuffled order {adjacent_distance(synthetic, shuffled):.3f} | synthetic rows {len(synthetic)}")
     return "\n".join(lines)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--csv", required=True)
-    parser.add_argument("--results", default="sonuclar")
+    parser.add_argument("--results", default="results")
     args = parser.parse_args()
     text = build_report(args.csv)
     print(text)
     Path(args.results).mkdir(parents=True, exist_ok=True)
-    (Path(args.results) / "pencere_yapisi.txt").write_text(text + "\n", encoding="utf-8")
+    (Path(args.results) / "window_structure.txt").write_text(text + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

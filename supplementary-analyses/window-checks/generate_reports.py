@@ -1,17 +1,7 @@
-"""Koşu kayıtlarından tabloları üretir.
+"""Build summary tables from the saved run records.
 
-Kullanım (bu klasörden):
-  python raporla.py                  # sonuclar/kosular okunur, sonuclar/*.csv ve sonuclar_ozet.xlsx yazılır
-  python raporla.py --arch two_layer # iki katmanlı duyarlılık modeli için aynı tablolar
-
-Tablolar (arch=notebook için; diğer mimaride dosya adının başına arch eklenir):
-  tablo1_makale_bolmesi.csv    Bölme 0 (makale bölmesi), tohumlar boyunca ortalama ve SD
-  tablo2_sinif_f1.csv          Sınıf bazında precision, recall, F1 (bölme 0, tohum ortalaması)
-  tablo3_eslesmis_farklar.csv  RUS+ADASYN eksi diğer koşul, aynı tohumda eşleşmiş fark, bootstrap %95 aralık, Wilcoxon p
-  tablo4_bolmeler.csv          Beş farklı 80/20 bölmede macro-F1 ve MCC (tohum 0)
-  tablo5_tohum0_makale_kosusu.csv  Makale tohumu (bölme 0, tohum 0): tüm koşulların sınıf tablosu
-  tablo6_maliyet.csv           Epoch, süre, sentetik örnek sayısı
-"""
+    python generate_reports.py
+    python generate_reports.py --arch two_layer"""
 import argparse
 import json
 import sys
@@ -43,9 +33,9 @@ BOOTSTRAP = 10000
 
 
 def load_runs(results_dir, arch):
-    """Tüm koşu kayıtlarını tek tabloya toplar."""
+    """Combine all run records into a table."""
     rows = []
-    for path in sorted((Path(results_dir) / "kosular").glob(f"{arch}__*.json")):
+    for path in sorted((Path(results_dir) / "runs").glob(f"{arch}__*.json")):
         record = json.loads(path.read_text(encoding="utf-8"))
         row = {"arch": record["arch"], "method": record["method"], "split_seed": record["split_seed"],
                "run_seed": record["run_seed"], "epochs_run": record["training"]["epochs_run"],
@@ -62,12 +52,12 @@ def load_runs(results_dir, arch):
         row["synthetic_rows"] = int(sum(after.values()) - sum(before.values()))
         rows.append(row)
     if not rows:
-        raise SystemExit(f"{arch} için kayıt yok: önce calistir.py çalıştırın.")
+        raise SystemExit(f"{arch} has no records. Run run_experiments.py first.")
     return pd.DataFrame(rows)
 
 
 def mean_sd(frame, metrics):
-    """Koşul başına ortalama, SD ve tohum sayısı."""
+    """Summarize the mean, standard deviation, and seed count for each condition."""
     result = frame.groupby("method")[metrics].agg(["mean", "std"])
     result.columns = [f"{metric}_{stat}" for metric, stat in result.columns]
     result["n_runs"] = frame.groupby("method").size()
@@ -75,7 +65,7 @@ def mean_sd(frame, metrics):
 
 
 def paired_difference(a, b, rng):
-    """a eksi b: ortalama fark, bootstrap %95 aralığı, kazanç/eşit/kayıp sayısı, Wilcoxon p."""
+    """Return the mean paired difference, 95% bootstrap interval, win/tie/loss counts, and Wilcoxon p-value."""
     diff = np.asarray(a, dtype=float) - np.asarray(b, dtype=float)
     boots = rng.choice(diff, size=(BOOTSTRAP, len(diff)), replace=True).mean(axis=1)
     low, high = np.percentile(boots, [2.5, 97.5])
@@ -91,7 +81,7 @@ def paired_difference(a, b, rng):
 
 
 def paired_table(frame):
-    """RUS+ADASYN eksi her diğer koşul. Eşleşme: aynı bölme ve aynı tohum."""
+    """Compare RUS+ADASYN with each alternative using matching splits and seeds."""
     rng = np.random.default_rng(20261206)
     reference = frame[frame.method == PAPER].set_index(["split_seed", "run_seed"])
     rows = []
@@ -107,7 +97,7 @@ def paired_table(frame):
 
 
 def class_table(frame):
-    """Sınıf bazında precision, recall ve F1: tohum ortalaması ve SD."""
+    """Summarize class-level precision, recall, and F1 across seeds."""
     rows = []
     for method in [m for m in ORDER if m in set(frame.method)]:
         part = frame[frame.method == method]
@@ -121,7 +111,7 @@ def class_table(frame):
 
 
 def single_run_table(frame, split_seed=0, run_seed=0):
-    """Makale koşulunun (bölme 0, tohum 0) sınıf tablosu. Tablo 3'e benzer biçim."""
+    """Return per-class scores for split 0 and seed 0."""
     part = frame[(frame.split_seed == split_seed) & (frame.run_seed == run_seed)]
     rows = []
     for method in [m for m in ORDER if m in set(part.method)]:
@@ -138,7 +128,7 @@ def single_run_table(frame, split_seed=0, run_seed=0):
 
 
 def split_table(frame):
-    """Farklı 80/20 bölmeler (tohum 0): her bölmede macro-F1 ve MCC, bölmeler arası ortalama ve SD."""
+    """Summarize macro-F1 and MCC across 80/20 splits at seed 0."""
     part = frame[frame.run_seed == 0]
     rows = []
     for metric in ("macro_f1", "mcc"):
@@ -153,7 +143,7 @@ def split_table(frame):
 
 
 def cost_table(frame):
-    """Eğitim maliyeti ve üretilen sentetik satır sayısı."""
+    """Summarize training cost and the number of synthetic rows."""
     table = frame.groupby("method").agg(epochs_mean=("epochs_run", "mean"), seconds_mean=("train_seconds", "mean"),
                                          train_windows=("train_windows", "mean"), synthetic_rows=("synthetic_rows", "mean"),
                                          parameters=("parameters", "first"))
@@ -164,47 +154,47 @@ def write_outputs(results_dir, arch, tables):
     prefix = "" if arch == "notebook" else f"{arch}_"
     out = Path(results_dir)
     for name, table in tables.items():
-        index = name in ("tablo1_makale_bolmesi", "tablo6_maliyet")
+        index = name in ("table_1_primary_split", "table_6_cost")
         table.to_csv(out / f"{prefix}{name}.csv", index=index, float_format="%.6g")
-    with pd.ExcelWriter(out / f"{prefix}sonuclar_ozet.xlsx") as writer:
+    with pd.ExcelWriter(out / f"{prefix}results_summary.xlsx") as writer:
         for name, table in tables.items():
-            index = name in ("tablo1_makale_bolmesi", "tablo6_maliyet")
+            index = name in ("table_1_primary_split", "table_6_cost")
             table.to_excel(writer, sheet_name=name[:31], index=index)
 
 
 def print_headline(frame, paired):
-    """Terminale kısa özet: makale bölmesi, tohum ortalaması."""
+    """Print the summary for the primary split across seeds."""
     summary = mean_sd(frame[frame.split_seed == 0], ["macro_f1", "mcc", "nf_false_alarms", "accuracy"])
-    print("\nBölme 0 (makale bölmesi), tohumlar boyunca ortalama (SD):")
+    print("\nSplit 0, mean (SD) across seeds:")
     for method, row in summary.iterrows():
         print(f"  {method:22s} n={int(row.n_runs):2d}  macro-F1 {row.macro_f1_mean:.3f} ({row.macro_f1_std:.3f})  "
-              f"MCC {row.mcc_mean:.3f} ({row.mcc_std:.3f})  NF yanlış alarm {row.nf_false_alarms_mean:6.1f}  "
-              f"doğruluk {row.accuracy_mean:.3f}")
+              f"MCC {row.mcc_mean:.3f} ({row.mcc_std:.3f})  NF false alarms {row.nf_false_alarms_mean:6.1f}  "
+              f"accuracy {row.accuracy_mean:.3f}")
     if len(paired):
-        print("\nRUS+ADASYN eksi diğer, macro-F1 (eşleşmiş):")
+        print("\nRUS+ADASYN minus each alternative, paired macro-F1:")
         for _, row in paired[paired.metric == "macro_f1"].iterrows():
-            print(f"  {row.comparison:48s} fark {row.mean_diff:+.3f}  %95 [{row.ci_low:+.3f}, {row.ci_high:+.3f}]  "
-                  f"ADASYN iyi/eşit/kötü {row.adasyn_better}/{row.tie}/{row.adasyn_worse}  Wilcoxon p={row.wilcoxon_p:.3f}")
+            print(f"  {row.comparison:48s} difference {row.mean_diff:+.3f}  %95 [{row.ci_low:+.3f}, {row.ci_high:+.3f}]  "
+                  f"ADASYN wins/ties/losses {row.adasyn_better}/{row.tie}/{row.adasyn_worse}  Wilcoxon p={row.wilcoxon_p:.3f}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--results", default="sonuclar")
+    parser.add_argument("--results", default="results")
     parser.add_argument("--arch", default="notebook")
     args = parser.parse_args()
     frame = load_runs(args.results, args.arch)
     paper_split = frame[frame.split_seed == 0]
     paired = paired_table(paper_split)
     tables = {
-        "tablo1_makale_bolmesi": mean_sd(paper_split, MAIN_METRICS + CLASS_METRICS),
-        "tablo2_sinif_f1": class_table(paper_split),
-        "tablo3_eslesmis_farklar": paired,
-        "tablo4_bolmeler": split_table(frame),
-        "tablo5_tohum0_makale_kosusu": single_run_table(frame),
-        "tablo6_maliyet": cost_table(paper_split),
+        "table_1_primary_split": mean_sd(paper_split, MAIN_METRICS + CLASS_METRICS),
+        "table_2_class_f1": class_table(paper_split),
+        "table_3_paired_differences": paired,
+        "table_4_splits": split_table(frame),
+        "table_5_primary_split_seed_0": single_run_table(frame),
+        "table_6_cost": cost_table(paper_split),
     }
     write_outputs(args.results, args.arch, tables)
-    frame.to_csv(Path(args.results) / (("" if args.arch == "notebook" else f"{args.arch}_") + "tum_kosular.csv"),
+    frame.to_csv(Path(args.results) / (("" if args.arch == "notebook" else f"{args.arch}_") + "all_runs.csv"),
                  index=False, float_format="%.6g")
     print_headline(frame, paired)
 

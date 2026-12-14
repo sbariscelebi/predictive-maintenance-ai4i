@@ -1,17 +1,8 @@
-"""Tahmin süresi ölçümü. Tüm eğitimler bittikten sonra, başka iş çalışmazken tek süreçte çalıştırılır.
+"""Benchmark inference after training with one process and no competing jobs.
 
-Her yöntem için ana bölmenin tohum 0 modeli (seçilen parametrelerle) yüklenir. Ölçümler:
-  test_set_s        : model.predict(X_test) süresi, 1.980 test penceresi, varsayılan batch (32).
-                      Not defterindeki "Tahmin süresi" ile aynı çağrı. Bir ısınma çağrısından sonra 20 tekrarın medyanı.
-  per_window_ms     : test_set_s / pencere sayısı x 1000.
-  single_window_ms  : tek pencere (1 x 5 x 10) için predict_on_batch süresi. Isınmadan sonra 500 çağrının medyanı.
-Ölçüm 3 tur yapılır. Her tur tüm yöntemleri sırayla dolaşır. Tabloda turların medyanı, en küçük ve en büyük değeri
-yer alır (tahmin_sureleri_1is.csv). Tur değerleri tahmin_sureleri_turlar_1is.csv dosyasındadır.
-Tahmin için steps_per_execution = 1 kullanılır (not defterinin varsayılanı).
-Model mimarisi tüm yöntemlerde aynıdır. Süre farkı yalnız seçilen gizli boyuttan (units) gelir.
+Load each method's primary-split, seed 0 weights and run the configured timing rounds.
 
-Kullanım: python zamanla.py --csv ai4i2020.csv --out sonuclar --threads 1
-"""
+    python benchmark_inference.py --csv ai4i2020.csv --out results"""
 import argparse
 import json
 import os
@@ -21,8 +12,8 @@ import time
 import numpy as np
 import pandas as pd
 
-import nb35_model as M
-from nb35_hat import METHODS, prepare_base, prepare_split
+import transformer_model as M
+from data_pipeline import METHODS, prepare_base, prepare_split
 
 
 def cpu_name():
@@ -37,17 +28,17 @@ def cpu_name():
 
 
 def load_model(method, out, alpha_dummy):
-    """Seçilen parametrelerle modeli kurar ve tohum 0 ağırlıklarını yükler."""
-    with open(os.path.join(out, "en_iyi", f"{method}.json")) as fh:
+    """Build the model from the selected parameters and load its seed 0 weights."""
+    with open(os.path.join(out, "best_parameters", f"{method}.json")) as fh:
         params = json.load(fh)["best_params"]
     data = {"X_train": np.zeros((1, 5, 10), dtype="float32"), "alpha": alpha_dummy}
     model = M.build_model(data, params)
-    model.load_weights(os.path.join(out, "modeller", f"{method}_b0_t0.weights.h5"))
+    model.load_weights(os.path.join(out, "models", f"{method}_b0_t0.weights.h5"))
     return model, params
 
 
 def time_test_set(model, X_test, repeats=20):
-    """Not defterindeki çağrı: model.predict(X_test). Isınmadan sonra tekrarların medyanı ve çeyrekler arası aralık."""
+    """Time model.predict after warm-up and return the median and interquartile range."""
     model.predict(X_test, verbose=0)
     times = []
     for _ in range(repeats):
@@ -58,7 +49,7 @@ def time_test_set(model, X_test, repeats=20):
 
 
 def time_single_window(model, x_one, repeats=500):
-    """Tek pencere gecikmesi: predict_on_batch. Isınmadan sonra medyan (ms)."""
+    """Measure median single-window latency in milliseconds after warm-up."""
     for _ in range(20):
         model.predict_on_batch(x_one)
     times = []
@@ -70,7 +61,7 @@ def time_single_window(model, x_one, repeats=500):
 
 
 def summarize_rounds(raw, n_windows, threads):
-    """Turların medyanı. Her tur yöntemleri sırayla dolaşır, böylece zamanla oluşan kayma yöntemlere eşit dağılır."""
+    """Cycle through all methods in each round and report the medians."""
     rows = []
     for method, d in raw.groupby("method", sort=False):
         rows.append({"method": method, "units": int(d["units"].iloc[0]), "parameters": int(d["parameters"].iloc[0]),
@@ -87,7 +78,7 @@ def summarize_rounds(raw, n_windows, threads):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--csv", required=True)
-    parser.add_argument("--out", default="sonuclar")
+    parser.add_argument("--out", default="results")
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--rounds", type=int, default=3)
     args = parser.parse_args()
@@ -95,7 +86,7 @@ def main():
     M.STEPS_PER_EXECUTION = 1
     split = prepare_split(prepare_base(args.csv), 0)
     X_test = split["X_test"]
-    methods = [m for m in METHODS if os.path.exists(os.path.join(args.out, "modeller", f"{m}_b0_t0.weights.h5"))]
+    methods = [m for m in METHODS if os.path.exists(os.path.join(args.out, "models", f"{m}_b0_t0.weights.h5"))]
     models = {m: load_model(m, args.out, [1.0 / 6] * 6) for m in methods}
     raw = []
     for round_id in range(args.rounds):
@@ -105,16 +96,16 @@ def main():
             s_med, s_q1, s_q3 = time_single_window(model, X_test[:1])
             raw.append({"round": round_id, "method": method, "units": params["units"],
                         "parameters": int(model.count_params()), "test_set_s": t_med, "single_window_ms": s_med})
-            print(f"[tur {round_id}] [{method}] units={params['units']} test kümesi {t_med:.3f}s, "
-                  f"tek pencere {s_med:.2f} ms", flush=True)
+            print(f"[round {round_id}] [{method}] units={params['units']} test set {t_med:.3f}s, "
+                  f"single window {s_med:.2f} ms", flush=True)
     raw = pd.DataFrame(raw)
-    raw.to_csv(os.path.join(args.out, f"tahmin_sureleri_turlar_{args.threads}is.csv"), index=False)
+    raw.to_csv(os.path.join(args.out, f"inference_timing_rounds_{args.threads}_threads.csv"), index=False)
     table = summarize_rounds(raw, len(X_test), args.threads)
-    table.to_csv(os.path.join(args.out, f"tahmin_sureleri_{args.threads}is.csv"), index=False)
-    with open(os.path.join(args.out, f"tahmin_ortami_{args.threads}is.json"), "w") as fh:
+    table.to_csv(os.path.join(args.out, f"inference_timing_{args.threads}_threads.csv"), index=False)
+    with open(os.path.join(args.out, f"inference_environment_{args.threads}_threads.json"), "w") as fh:
         json.dump({"cpu": cpu_name(), "logical_cpus": os.cpu_count(), "threads": args.threads,
                    "tensorflow": M.tf.__version__, "python": platform.python_version(),
-                   "not": "Tahmin ölçümü eğitimler bittikten sonra tek süreçte yapıldı. GPU yok."}, fh, indent=1)
+                   "note": "Inference was benchmarked on CPU in one process after training."}, fh, indent=1)
 
 
 if __name__ == "__main__":
