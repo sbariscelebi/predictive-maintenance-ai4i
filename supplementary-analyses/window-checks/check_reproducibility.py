@@ -1,6 +1,11 @@
 """Retrain one stored run and compare its probabilities with the saved values.
 
-    python check_reproducibility.py --csv ai4i2020.csv --method RUS+ADASYN --split-seed 0 --run-seed 3"""
+Run run_experiments.py first with the same architecture, method, split, and
+training seed. Pass --results if the original run used a custom output directory.
+
+    python check_reproducibility.py --csv ai4i2020.csv --method RUS+ADASYN --split-seed 0 --run-seed 3
+"""
+
 import argparse
 import sys
 from pathlib import Path
