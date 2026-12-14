@@ -1,6 +1,11 @@
 """Recompute metrics from saved test probabilities and compare them with the reports.
 
-    python audit_results.py --csv ai4i2020.csv --out results"""
+Run this after run_experiments.py and generate_reports.py. Use the same output
+directory that was passed to those commands.
+
+    python audit_results.py --csv ai4i2020.csv --out results
+"""
+
 import argparse
 import glob
 import json
